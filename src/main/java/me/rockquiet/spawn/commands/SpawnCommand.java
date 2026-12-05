@@ -1,167 +1,212 @@
 package me.rockquiet.spawn.commands;
 
-import me.rockquiet.spawn.Spawn;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import me.rockquiet.spawn.Compat;
 import me.rockquiet.spawn.SpawnHandler;
-import me.rockquiet.spawn.configuration.FileManager;
-import me.rockquiet.spawn.configuration.Messages;
-import org.bukkit.Bukkit;
-import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
-import org.bukkit.command.CommandSender;
-import org.bukkit.command.ConsoleCommandSender;
-import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.entity.Player;
-import org.jetbrains.annotations.NotNull;
+import me.rockquiet.spawn.SpawnMod;
+import me.rockquiet.spawn.configuration.SpawnConfig;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.server.level.ServerPlayer;
 
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
-public class SpawnCommand implements CommandExecutor {
+/**
+ * Registers {@code /spawn} with subcommands {@code set}, {@code reload}, and {@code <player>}
+ * while preserving upstream permissions, tab-completion, cooldowns, and teleport delays.
+ */
+public final class SpawnCommand {
 
-    private final FileManager fileManager;
-    private final Messages messageManager;
     private final SpawnHandler spawnHandler;
+    private final CooldownTracker cooldownTracker;
+    private final DelayManager delayManager;
 
-    private final CommandCooldown commandCooldown;
-    private final CommandDelay commandDelay;
-
-    public SpawnCommand(Spawn plugin, FileManager fileManager, Messages messageManager, SpawnHandler spawnHandler) {
-        this.fileManager = fileManager;
-        this.messageManager = messageManager;
+    public SpawnCommand(SpawnHandler spawnHandler, CooldownTracker cooldownTracker, DelayManager delayManager) {
         this.spawnHandler = spawnHandler;
-
-        this.commandCooldown = new CommandCooldown(plugin, fileManager);
-        this.commandDelay = new CommandDelay(plugin, fileManager, messageManager, spawnHandler);
+        this.cooldownTracker = cooldownTracker;
+        this.delayManager = delayManager;
     }
 
-    @Override
-    public boolean onCommand(@NotNull CommandSender sender, @NotNull Command cmd, @NotNull String label, String[] args) {
-        // teleport to spawn - /spawn
-        if (args.length == 0) {
-            return spawn(sender);
-        }
-
-        // subcommands
-        if (args.length == 1) {
-            switch (args[0].toLowerCase(Locale.ROOT)) {
-                case "set":
-                    // save current position as spawn in config - /spawn set
-                    return setSpawn(sender);
-                case "reload":
-                    // reload all files - /spawn reload
-                    return reload(sender);
-                default:
-                    // teleport another player to spawn - /spawn %player%
-                    if (!args[0].isEmpty()) {
-                        return spawnOther(sender, args);
-                    }
-            }
-        }
-
-        return false;
+    public void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("spawn")
+                .executes(ctx -> executeSpawn(ctx.getSource()))
+                .then(Commands.argument("arg", StringArgumentType.word())
+                        .suggests((ctx, builder) -> suggestArgs(ctx.getSource(), builder))
+                        .executes(ctx -> executeWithArg(ctx.getSource(), StringArgumentType.getString(ctx, "arg")))));
     }
 
-    private boolean spawn(CommandSender sender) {
-        if (isConsole(sender)) return false;
-        YamlConfiguration config = fileManager.getYamlConfig();
+    private int executeWithArg(CommandSourceStack source, String arg) {
+        return switch (arg.toLowerCase(Locale.ROOT)) {
+            case "set" -> executeSet(source);
+            case "reload" -> executeReload(source);
+            default -> executeSpawnOther(source, arg);
+        };
+    }
 
-        Player player = (Player) sender;
-        UUID playerUUID = player.getUniqueId();
+    private int executeSpawn(CommandSourceStack source) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            spawnHandler.sendMessage(source, "no-player");
+            return 0;
+        }
+        if (!Compat.check(source, "spawn.use", true)) {
+            spawnHandler.sendMessage(player, "no-permission");
+            return 0;
+        }
+        if (isWorldDisabled(player) || isProhibitedGameMode(player)) {
+            return 0;
+        }
+        if (!spawnHandler.spawnExists()) {
+            spawnHandler.sendMessage(player, "no-spawn");
+            return 0;
+        }
 
-        if (hasNoPerms(player, "spawn.use")) return false;
-        if (isWorldDisabled(player)) return false;
-        if (isProhibitedGameMode(player)) return false;
-
-        if (!player.hasPermission("spawn.bypass.cooldown") && config.getBoolean("teleport-cooldown.enabled") && commandCooldown.getCooldownTime() > 0) {
-            if (commandCooldown.isCooldownDone(playerUUID)) {
-                commandCooldown.setCooldown(playerUUID);
+        SpawnConfig cfg = spawnHandler.config();
+        UUID uuid = player.getUUID();
+        int cooldownSeconds = cfg.teleportCooldown().enabled() ? cfg.teleportCooldown().seconds() : 0;
+        if (!Compat.checkOp(player, "spawn.bypass.cooldown") && cooldownSeconds > 0) {
+            if (cooldownTracker.isCooldownDone(uuid, cooldownSeconds)) {
+                cooldownTracker.setCooldown(uuid);
             } else {
-                // stop if player has active cooldown
-                messageManager.sendMessage(player, "cooldown-left", "%cooldown%", String.valueOf(commandCooldown.getRemainingCooldown(playerUUID)));
-                return false;
+                long remaining = cooldownTracker.getRemainingCooldown(uuid, cooldownSeconds);
+                spawnHandler.sendMessage(player, "cooldown-left", "%cooldown%", String.valueOf(remaining));
+                return 0;
             }
         }
 
-        if (!player.hasPermission("spawn.bypass.delay") && config.getBoolean("teleport-delay.enabled") && commandDelay.getDelayTime() > 0) {
-            commandDelay.runDelay(player);
+        int delaySeconds = cfg.teleportDelay().enabled() ? cfg.teleportDelay().seconds() : 0;
+        if (!Compat.checkOp(player, "spawn.bypass.delay") && delaySeconds > 0) {
+            if (!spawnHandler.spawnExists()) {
+                spawnHandler.sendMessage(player, "no-spawn");
+                return 0;
+            }
+            if (delayManager.start(uuid, delaySeconds, player.getX(), player.getY(), player.getZ())
+                    && cfg.teleportDelay().blindness()) {
+                Compat.applyBlindness(player, (delaySeconds + 1) * 20);
+            }
         } else {
             spawnHandler.teleportPlayer(player);
         }
-        return true;
+        return 1;
     }
 
-    private boolean spawnOther(CommandSender sender, String[] args) {
-        if (hasNoPerms(sender, "spawn.others")) return false;
-
-        final Player target = Bukkit.getServer().getPlayerExact(args[0]);
-        if (target == null || !target.isOnline()) {
-            messageManager.sendMessage(sender, "player-not-found", "%player%", args[0]);
-            return false;
+    private int executeSpawnOther(CommandSourceStack source, String targetName) {
+        if (!hasPermission(source, "spawn.others")) {
+            return 0;
+        }
+        ServerPlayer target = source.getServer().getPlayerList().getPlayerByName(targetName);
+        if (target == null) {
+            spawnHandler.sendMessage(source, "player-not-found", "%player%", targetName);
+            return 0;
         }
 
-        // if the player teleports themselves with this command, check their gamemode
-        if (sender instanceof Player) {
-            Player player = (Player) sender;
-            if (player.equals(target) && isProhibitedGameMode(player)) {
-                return false;
-            }
+        ServerPlayer senderPlayer = source.getPlayer();
+        if (senderPlayer != null && senderPlayer.equals(target) && isProhibitedGameMode(senderPlayer)) {
+            return 0;
         }
 
         spawnHandler.teleportPlayer(target);
-        messageManager.sendMessage(sender, "teleport-other", "%player%", target.getName());
+        spawnHandler.sendMessage(source, "teleport-other", "%player%", target.getScoreboardName());
+        return 1;
+    }
+
+    private int executeSet(CommandSourceStack source) {
+        ServerPlayer player = source.getPlayer();
+        if (player == null) {
+            spawnHandler.sendMessage(source, "no-player");
+            return 0;
+        }
+        if (!hasPermission(source, "spawn.set")) {
+            return 0;
+        }
+        if (isWorldDisabled(player)) {
+            return 0;
+        }
+        try {
+            spawnHandler.setSpawn(player);
+            spawnHandler.sendMessage(player, "spawn-set");
+            return 1;
+        } catch (IOException e) {
+            SpawnMod.LOGGER.error("Failed to save spawn location", e);
+            return 0;
+        }
+    }
+
+    private int executeReload(CommandSourceStack source) {
+        if (!hasPermission(source, "spawn.reload")) {
+            return 0;
+        }
+        try {
+            spawnHandler.reload();
+            spawnHandler.sendMessage(source, "reload");
+            return 1;
+        } catch (IOException e) {
+            SpawnMod.LOGGER.error("Failed to reload Spawn configuration", e);
+            return 0;
+        }
+    }
+
+    private boolean hasPermission(CommandSourceStack source, String node) {
+        if (source.getPlayer() != null && !Compat.checkOp(source, node)) {
+            spawnHandler.sendMessage(source, "no-permission");
+            return false;
+        }
         return true;
     }
 
-    private boolean setSpawn(CommandSender sender) {
-        if (isConsole(sender)) return false;
-
-        final Player player = (Player) sender;
-        if (hasNoPerms(player, "spawn.set")) return false;
-        if (isWorldDisabled(player)) return false;
-
-        spawnHandler.setSpawn(player.getLocation(), true);
-        messageManager.sendMessage(player, "spawn-set");
-        return true;
-    }
-
-    private boolean reload(CommandSender sender) {
-        if (hasNoPerms(sender, "spawn.reload")) return false;
-
-        fileManager.reloadAll();
-        spawnHandler.setSpawn(spawnHandler.loadSpawn(), false);
-        messageManager.sendMessage(sender, "reload");
-        return true;
-    }
-
-    private boolean isConsole(CommandSender sender) {
-        if (sender instanceof ConsoleCommandSender) {
-            messageManager.sendMessage(sender, "no-player");
+    private boolean isWorldDisabled(ServerPlayer player) {
+        if (!Compat.checkOp(player, "spawn.bypass.world-list")
+                && !spawnHandler.isEnabledInWorld(Compat.level(player))) {
+            spawnHandler.sendMessage(player, "world-disabled");
             return true;
         }
         return false;
     }
 
-    private boolean hasNoPerms(CommandSender sender, String permission) {
-        if (sender instanceof Player && !sender.hasPermission(permission)) {
-            messageManager.sendMessage(sender, "no-permission");
-            return true;
-        }
-        return false;
-    }
-
-    private boolean isWorldDisabled(Player player) {
-        if (!player.hasPermission("spawn.bypass.world-list") && !spawnHandler.isEnabledInWorld(player.getWorld())) {
-            messageManager.sendMessage(player, "world-disabled");
-            return true;
-        }
-        return false;
-    }
-
-    private boolean isProhibitedGameMode(Player player) {
+    private boolean isProhibitedGameMode(ServerPlayer player) {
         if (!spawnHandler.isAllowedGameMode(player)) {
-            messageManager.sendMessage(player, "gamemode-restricted", "%gamemode%", player.getGameMode().toString());
+            spawnHandler.sendMessage(player, "gamemode-restricted",
+                    "%gamemode%", player.gameMode.getGameModeForPlayer().name());
             return true;
         }
         return false;
+    }
+
+    private CompletableFuture<Suggestions> suggestArgs(CommandSourceStack source, SuggestionsBuilder builder) {
+        List<String> candidates = new ArrayList<>();
+        if (Compat.checkOp(source, "spawn.others")) {
+            ServerPlayer self = source.getPlayer();
+            String selfName = self != null ? self.getScoreboardName() : null;
+            for (ServerPlayer online : source.getServer().getPlayerList().getPlayers()) {
+                String name = online.getScoreboardName();
+                if (!name.equals(selfName)) {
+                    candidates.add(name);
+                }
+            }
+        }
+        if (Compat.checkOp(source, "spawn.set")) {
+            candidates.add("set");
+        }
+        if (Compat.checkOp(source, "spawn.reload")) {
+            candidates.add("reload");
+        }
+
+        Collections.sort(candidates);
+        String prefix = builder.getRemainingLowerCase();
+        for (String candidate : candidates) {
+            if (candidate.toLowerCase(Locale.ROOT).startsWith(prefix)) {
+                builder.suggest(candidate);
+            }
+        }
+        return builder.buildFuture();
     }
 }

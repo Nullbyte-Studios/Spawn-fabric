@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "package": "me.rockquiet.spawn.test.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "ServerPlayerCaptureMixin",
+    "ServerPacketCaptureMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "me.rockquiet.spawn.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "PlayerListRespawnMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

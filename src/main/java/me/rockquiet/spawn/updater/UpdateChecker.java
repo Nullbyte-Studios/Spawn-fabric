@@ -1,56 +1,65 @@
 package me.rockquiet.spawn.updater;
 
-import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import me.rockquiet.spawn.Spawn;
+import com.google.gson.JsonParser;
+import me.rockquiet.spawn.SpawnMod;
+import net.fabricmc.loader.api.FabricLoader;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 
-public class UpdateChecker {
+/**
+ * Checks Modrinth asynchronously at server startup and logs available updates to console.
+ */
+public final class UpdateChecker {
 
-    public UpdateChecker(Spawn plugin) {
-        plugin.getScheduler().runAsync(() -> {
-            try {
-                URL url = new URL("https://api.github.com/repos/rockquiet/spawn/releases/latest");
-                HttpURLConnection con = (HttpURLConnection) url.openConnection();
-                con.setRequestMethod("GET");
-                con.setRequestProperty("User-Agent", "Mozilla/5.0");
+    private static final String PROJECT_SLUG = "spawn-fabric";
+    private static final String VERSIONS_URL =
+            "https://api.modrinth.com/v2/project/" + PROJECT_SLUG + "/version?loaders=%5B%22fabric%22%5D";
+    private static final String DOWNLOAD_URL = "https://modrinth.com/mod/" + PROJECT_SLUG;
+    private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
-                if (con.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                    plugin.getLogger().warning("Unable to check for updates...");
-                    return;
-                }
+    private UpdateChecker() {
+    }
 
-                BufferedReader bufferedReader = new BufferedReader(new InputStreamReader(con.getInputStream()));
-                JsonObject jsonResponse = new Gson().fromJson(bufferedReader, JsonObject.class);
+    public static void checkAsync() {
+        String currentVersion = FabricLoader.getInstance().getModContainer(SpawnMod.MOD_ID)
+                .map(c -> c.getMetadata().getVersion().getFriendlyString())
+                .orElse("0.0.0");
+        CompletableFuture.runAsync(() -> check(currentVersion));
+    }
 
-                bufferedReader.close();
-                con.disconnect();
+    private static void check(String currentVersion) {
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(TIMEOUT).build()) {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(VERSIONS_URL))
+                    .header("User-Agent", "spawn-fabric/" + currentVersion + " (Modrinth update check)")
+                    .timeout(TIMEOUT)
+                    .GET()
+                    .build();
 
-                Version latest = Version.parse(jsonResponse.get("tag_name").getAsString());
-
-                String pluginVersion = plugin.getDescription().getVersion();
-                if (pluginVersion.contains("SNAPSHOT")) {
-                    plugin.getLogger().info("You are running a development build, please report any bugs on the project's GitHub.");
-                    plugin.getLogger().info("Latest release version: " + latest + ", you are using: " + pluginVersion);
-                    return;
-                }
-
-                Version current = Version.parse(pluginVersion);
-                int compare = latest.compareTo(current);
-
-                if (compare > 0) {
-                    plugin.getLogger().info("An update is available! Latest version: " + latest + ", you are using: " + current);
-                } else if (compare < 0) {
-                    plugin.getLogger().warning("You are running a newer version of the plugin than released. If you are using a development build, please report any bugs on the project's GitHub.");
-                }
-            } catch (IOException e) {
-                plugin.getLogger().info("Unable to check for updates: " + e.getMessage());
+            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                SpawnMod.LOGGER.debug("Unable to check for updates: HTTP {}", response.statusCode());
+                return;
             }
-        });
+
+            JsonArray versions = JsonParser.parseString(response.body()).getAsJsonArray();
+            if (versions.isEmpty()) {
+                return;
+            }
+            JsonObject latest = versions.get(0).getAsJsonObject();
+            String candidate = latest.get("version_number").getAsString();
+            if (Versions.isNewer(candidate, currentVersion)) {
+                SpawnMod.LOGGER.info("An update is available! Latest version: {}, you are using: {} ({})",
+                        candidate, currentVersion, DOWNLOAD_URL);
+            }
+        } catch (Exception e) {
+            SpawnMod.LOGGER.debug("Unable to check for updates: {}", e.getMessage());
+        }
     }
 }
