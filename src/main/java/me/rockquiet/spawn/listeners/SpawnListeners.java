@@ -204,7 +204,8 @@ public final class SpawnListeners {
 
             if (checkVoid) {
                 PosSnapshot prev = lastVoidPositions.put(uuid, new PosSnapshot(player.getX(), player.getY(), player.getZ()));
-                if (prev != null) {
+                // Height check first: permission lookups (LuckPerms) per player per tick are not free.
+                if (prev != null && player.getBlockY() <= cfg.teleportOutOfVoid().checkHeight()) {
                     double dx = player.getX() - prev.x();
                     double dy = player.getY() - prev.y();
                     double dz = player.getZ() - prev.z();

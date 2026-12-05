@@ -80,4 +80,18 @@ class SpawnFilesTest {
         assertEquals(90.0f, actual.yaw());
         assertEquals(-15.5f, actual.pitch());
     }
+
+    @Test
+    void brokenFileOnReloadKeepsEveryPreviousSetting(@TempDir Path tempDir) throws Exception {
+        SpawnFiles files = new SpawnFiles(tempDir);
+        files.loadAll();
+        files.saveLocation(new SpawnLocationData("minecraft:overworld", 1, 70, 2, 0f, 0f));
+        Files.writeString(tempDir.resolve("config.json"), "{\"teleport-cooldown\": {\"seconds\": 42}}");
+        Files.writeString(tempDir.resolve("location.json"), "[1, 2");
+
+        assertThrows(java.io.IOException.class, files::loadAll);
+        assertEquals(10, files.getConfig().teleportCooldown().seconds(), "config must not be half-reloaded");
+        assertEquals(70.0, files.getLocation().y());
+        assertTrue(Files.notExists(tempDir.resolve("location.json.tmp")));
+    }
 }

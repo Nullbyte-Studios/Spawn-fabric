@@ -15,6 +15,12 @@ Highly configurable server-side spawn mod. Teleport to a custom spawnpoint by co
 - [Fabric API](https://modrinth.com/mod/fabric-api) *(Required)*
 - Bundled inside the mod jar: `fabric-permissions-api` and `adventure-platform-fabric` (MiniMessage + legacy `&` color/formatting support)
 
+## Differences from the plugin
+
+- `world-list` and the saved spawn use dimension IDs (`minecraft:overworld`, `minecraft:the_nether`) instead of Bukkit world names.
+- "First join" means the player has never left the server before (`minecraft:leave_game` statistic), so players who joined before the mod was installed count as returning.
+- A broken JSON file on `/spawn reload` is reported and the previous settings stay active.
+
 ## Commands
 
 | Command | Permission | Description |

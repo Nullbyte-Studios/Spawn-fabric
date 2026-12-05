@@ -78,6 +78,9 @@ public final class SpawnHandler {
     }
 
     public void teleportPlayer(ServerPlayer player) {
+        if (!player.isAlive() || player.isRemoved()) {
+            return; // dead players respawn through PlayerList.respawn (see PlayerListRespawnMixin)
+        }
         ServerLevel spawnLevel = resolveSpawnLevel();
         if (spawnLevel == null) {
             sendMessage(player, "no-spawn");
@@ -92,6 +95,9 @@ public final class SpawnHandler {
         SpawnLocationData loc = getSpawn();
         float yaw = cfg.usePlayerHeadRotation().enabled() ? player.getYRot() : loc.yaw();
         float pitch = cfg.usePlayerHeadRotation().enabled() ? player.getXRot() : loc.pitch();
+        if (player.containerMenu != player.inventoryMenu) {
+            player.closeContainer(); // like Bukkit's teleport: don't keep a far-away container open
+        }
         Compat.teleport(player, spawnLevel, loc.x(), loc.y(), loc.z(), yaw, pitch);
 
         spawnParticles(player, spawnLevel, loc);

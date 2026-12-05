@@ -10,6 +10,7 @@ import me.rockquiet.spawn.SpawnMod;
 import me.rockquiet.spawn.configuration.SpawnConfig;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 import java.io.IOException;
@@ -151,6 +152,7 @@ public final class SpawnCommand {
             return 1;
         } catch (IOException e) {
             SpawnMod.LOGGER.error("Failed to reload Spawn configuration", e);
+            source.sendFailure(Component.literal("Spawn reload failed, previous settings kept: " + e.getMessage()));
             return 0;
         }
     }

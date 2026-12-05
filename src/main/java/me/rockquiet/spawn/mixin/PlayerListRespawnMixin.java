@@ -9,13 +9,14 @@ import net.minecraft.server.players.PlayerList;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Redirect;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 
 @Mixin(PlayerList.class)
 public abstract class PlayerListRespawnMixin {
 
     //? if >=1.21.11 {
-    @Redirect(
+    @WrapOperation(
             method = "respawn",
             at = @At(
                     value = "INVOKE",
@@ -25,15 +26,16 @@ public abstract class PlayerListRespawnMixin {
     private net.minecraft.world.level.portal.TeleportTransition spawn$overrideRespawn(
             ServerPlayer player,
             boolean useSpawnBlock,
-            net.minecraft.world.level.portal.TeleportTransition.PostTeleportTransition postTransition
+            net.minecraft.world.level.portal.TeleportTransition.PostTeleportTransition postTransition,
+            Operation<net.minecraft.world.level.portal.TeleportTransition> original
     ) {
         SpawnMod mod = SpawnMod.getInstance();
         if (mod == null) {
-            return player.findRespawnPositionAndUseSpawnBlock(useSpawnBlock, postTransition);
+            return original.call(player, useSpawnBlock, postTransition);
         }
         SpawnListeners listeners = mod.listeners();
         if (listeners.shouldCheckVanillaBlockFirst(player, useSpawnBlock)) {
-            var vanilla = player.findRespawnPositionAndUseSpawnBlock(useSpawnBlock, postTransition);
+            var vanilla = original.call(player, useSpawnBlock, postTransition);
             if (!vanilla.missingRespawnBlock()) {
                 return vanilla;
             }
@@ -53,10 +55,10 @@ public abstract class PlayerListRespawnMixin {
                 );
             }
         }
-        return player.findRespawnPositionAndUseSpawnBlock(useSpawnBlock, postTransition);
+        return original.call(player, useSpawnBlock, postTransition);
     }
     //?} else {
-    /*@Redirect(
+    /*@WrapOperation(
             method = "respawn",
             at = @At(
                     value = "INVOKE",
@@ -66,15 +68,16 @@ public abstract class PlayerListRespawnMixin {
     private net.minecraft.world.level.portal.DimensionTransition spawn$overrideRespawn(
             ServerPlayer player,
             boolean useSpawnBlock,
-            net.minecraft.world.level.portal.DimensionTransition.PostDimensionTransition postTransition
+            net.minecraft.world.level.portal.DimensionTransition.PostDimensionTransition postTransition,
+            Operation<net.minecraft.world.level.portal.DimensionTransition> original
     ) {
         SpawnMod mod = SpawnMod.getInstance();
         if (mod == null) {
-            return player.findRespawnPositionAndUseSpawnBlock(useSpawnBlock, postTransition);
+            return original.call(player, useSpawnBlock, postTransition);
         }
         SpawnListeners listeners = mod.listeners();
         if (listeners.shouldCheckVanillaBlockFirst(player, useSpawnBlock)) {
-            var vanilla = player.findRespawnPositionAndUseSpawnBlock(useSpawnBlock, postTransition);
+            var vanilla = original.call(player, useSpawnBlock, postTransition);
             if (!vanilla.missingRespawnBlock()) {
                 return vanilla;
             }
@@ -94,7 +97,7 @@ public abstract class PlayerListRespawnMixin {
                 );
             }
         }
-        return player.findRespawnPositionAndUseSpawnBlock(useSpawnBlock, postTransition);
+        return original.call(player, useSpawnBlock, postTransition);
     }
     *///?}
 }
